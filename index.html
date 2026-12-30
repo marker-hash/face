@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Анализ лица</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500&family=Manrope:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--ink:#e6eaee;--dim:#8d99a5;--line:#ffffff1c}
+body{margin:0;background:#030406;color:var(--ink);font:15px/1.55 Manrope,sans-serif}
+#smoke{position:fixed;inset:0;width:100%;height:100%;filter:blur(3px)}
+main{position:relative;max-width:520px;margin:auto;padding:calc(48px + env(safe-area-inset-top)) 20px 60px}
+h1{font:500 52px/1 'Cormorant Garamond',serif;margin:0 0 10px}
+h2{font:500 30px 'Cormorant Garamond',serif;margin:32px 0 8px}
+p,small{color:var(--dim)}
+select,.btn{display:block;box-sizing:border-box;width:100%;margin:12px 0;padding:14px;border-radius:4px;border:1px solid var(--line);background:#0a0d11cc;color:var(--ink);font:700 15px Manrope,sans-serif;text-align:center}
+.btn{background:var(--ink);color:#05070a;cursor:pointer}
+.btn:focus-within{outline:2px solid #7fa6c9}
+.btn{position:relative}.btn input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+canvas#pic{width:100%;display:none;margin-top:16px}
+summary{padding:14px 0;border-bottom:1px solid var(--line);cursor:pointer;font-weight:700}
+#score{font:500 96px/1 'Cormorant Garamond',serif}
+.row{padding:10px 0;border-bottom:1px solid var(--line)}
+.row b{float:right}
+.bar{height:3px;background:var(--line);margin:6px 0}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#44505c,#dfe7ee)}
+</style></head><body>
+<canvas id="smoke"></canvas>
+<main>
+<h1>Анализ лица</h1>
+<p>Фото анфас: камера на уровне глаз, ровный свет, без улыбки, очков и фильтров. Снимок не покидает телефон. Только 18+.</p>
+<select id="sex" aria-label="Пол"><option value="0">Мужское лицо</option><option value="1">Женское лицо</option></select>
+<label class="btn">Сфотографироваться<input id="cam" type="file" accept="image/*" capture="user"></label>
+<label class="btn">Прикрепить фото<input id="file" type="file" accept="image/*"></label>
+<p id="status" role="status"></p>
+<canvas id="pic"></canvas>
+<div id="out"></div>
+</main>
+<script type="module">
+window.Telegram?.WebApp?.expand();
+const $=id=>document.getElementById(id);
+
+/* дым */
+const s=$('smoke'),g=s.getContext('2d'),W=s.width=120,H=s.height=240,img=g.createImageData(W,H);
+const hash=(x,y)=>{const n=Math.sin(x*127.1+y*311.7)*43758.5453;return n-Math.floor(n)};
+const noise=(x,y)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,h=y-j,u=f*f*(3-2*f),v=h*h*(3-2*h);
+ const a=hash(i,j),b=hash(i+1,j),c=hash(i,j+1),d=hash(i+1,j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v};
+const fbm=(x,y)=>noise(x,y)*.5+noise(x*2,y*2)*.25+noise(x*4,y*4)*.15+noise(x*8,y*8)*.1;
+function smoke(t){
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const u=x/45,v=y/45,q=fbm(u+t,v),r=fbm(u+q*2.5,v+q*2.5+t*1.5);
+  const mask=Math.max(0,1-Math.hypot((x/W-.75)*1.2,y/H-.5)*1.3);
+  const a=Math.pow(Math.max(0,r-.3)*1.8,1.6)*mask,i=(y*W+x)*4;
+  img.data.set([3+a*125,4+a*140,6+a*155,255],i);
+ }
+ g.putImageData(img,0,0);
+}
+let t=0;smoke(t);
+if(!matchMedia('(prefers-reduced-motion:reduce)').matches)setInterval(()=>smoke(t+=.015),100);
+
+/* анализ */
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let model;
+async function load(){
+ if(model)return model;
+ const m=await import(CDN+'/vision_bundle.mjs');
+ const fs=await m.FilesetResolver.forVisionTasks(CDN+'/wasm');
+ return model=await m.FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},runningMode:'IMAGE',numFaces:1});
+}
+$('cam').onchange=$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ $('out').innerHTML='';$('status').textContent='Анализирую… первый раз дольше.';
+ try{
+  const bmp=await createImageBitmap(f),k=Math.min(1,900/Math.max(bmp.width,bmp.height));
+  const c=$('pic');c.width=bmp.width*k;c.height=bmp.height*k;c.style.display='block';
+  const x=c.getContext('2d');x.drawImage(bmp,0,0,c.width,c.height);
+  const lm=(await load()).detect(c).faceLandmarks[0];
+  if(!lm)throw 'Лицо не найдено. Возьмите фото крупнее и светлее.';
+  const P=lm.map(p=>[p.x*c.width,p.y*c.height]);
+  const skin=skinStats(x,P);
+  x.fillStyle='#ffffffaa';P.forEach(p=>x.fillRect(p[0],p[1],1.5,1.5));
+  report(P,skin,+$('sex').value);$('status').textContent='';
+ }catch(err){$('status').textContent=typeof err=='string'?err:'Не получилось: '+(err.message||err)+'. Проверьте интернет и попробуйте другое фото.'}
+ e.target.value='';
+};
+function skinStats(x,P){
+ const r=Math.max(3,Math.round(Math.hypot(P[234][0]-P[454][0],P[234][1]-P[454][1])*.02));
+ const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
+ const patch=i=>{const d=x.getImageData(P[i][0]-r,P[i][1]-r,2*r,2*r).data,l=[];let R=0,T=0;
+  for(let j=0;j<d.length;j+=4){l.push(.3*d[j]+.59*d[j+1]+.11*d[j+2]);R+=d[j];T+=d[j]+d[j+1]+d[j+2]}
+  const m=mean(l);return{m,rough:Math.sqrt(mean(l.map(v=>(v-m)**2)))/(m+1e-6)*100,red:R/(T+1e-6)*100}};
+ const out=[],cheek=(patch(50).m+patch(280).m)/2+1e-6;
+ for(const[n,i]of[['правая щека',50],['левая щека',280],['лоб',151],['подбородок',199]]){const p=patch(i);
+  out.push([`Неровность тона: ${n}, %`,p.rough,[0,6],6],[`Краснота: ${n}, %`,p.red])}
+ for(const[n,i]of[['справа',230],['слева',450]])out.push([`Темнота под глазом ${n}, %`,Math.max(0,(1-patch(i).m/cheek)*100),[0,12],12]);
+ return out;
+}
+const parse=s=>s.split(';').map(p=>{const[n,v]=p.trim().split(':');return[n,...v.split(',').map(Number)]});
+const PAIRS=parse(`виски:21,251;лоб у висков:54,284;лоб сбоку:103,332;верх лба:67,297;бока головы:127,356;скулы:234,454;
+под скулами:93,323;щёки по контуру:132,361;верх челюсти:58,288;углы челюсти:172,397;тело челюсти:136,365;низ челюсти:150,379;
+бока подбородка:149,378;подбородок:176,400;центр подбородка:148,377;внешние уголки глаз:33,263;внутренние уголки глаз:133,362;
+верхние веки:159,386;нижние веки:145,374;зрачки:468,473;хвосты бровей:70,300;пики бровей:105,334;начала бровей:107,336;
+низ хвостов бровей:46,276;низ начал бровей:55,285;крылья носа:129,358;ноздри:98,327;бока носа:48,278;уголки рта:61,291;
+дуга верхней губы:37,267;нижняя губа:84,314;яблочки щёк:50,280;центр щёк:205,425`);
+const HEIGHTS=parse(`лоб:10,9;средняя треть:9,2;нижняя треть:2,152;длина носа:168,2;спинка носа:168,1;фильтрум:2,0;
+верхняя губа:0,13;нижняя губа:14,17;просвет рта:13,14;подбородок:17,152;брови–губы:9,0;переносица–губы:168,0;
+правый глаз:159,145;левый глаз:386,374;правая бровь–глаз:105,159;левая бровь–глаз:334,386;зрачки–рот:468,13`);
+const HAIR='Пропорции кости упражнениями не меняются: помогает подходящая стрижка.';
+const FRAME='Контур лица визуально меняют стрижка, щетина или макияж; общий вид улучшают спорт и сон.';
+const EYES='Высыпайтесь; форму бровей доверьте мастеру.';
+const SKIN='Мягкое умывание, увлажнение, SPF. При акне и стойком покраснении идите к дерматологу.';
+const SYM='Небольшая асимметрия есть у всех; на неё сильно влияют ракурс и мимика.';
+function report(raw,skin,fem){
+ const a=Math.atan2(raw[473][1]-raw[468][1],raw[473][0]-raw[468][0]),co=Math.cos(a),si=Math.sin(a);
+ const P=raw.map(([x,y])=>[x*co+y*si,y*co-x*si]);
+ const d=(i,j)=>Math.hypot(P[i][0]-P[j][0],P[i][1]-P[j][1])+1e-6,dy=(i,j)=>Math.abs(P[i][1]-P[j][1])+1e-6;
+ const yaw=d(1,234)/d(1,454);
+ if(yaw<.8||yaw>1.25)throw 'Голова повёрнута. Нужно фото строго анфас.';
+ const W=d(234,454),L=d(10,152),mid=(P[234][0]+P[454][0])/2,M=[];
+ const add=(g,n,v,r,tol,tip)=>{let s=null,q=null;if(r){q=fem&&r.length>2?r.slice(2):r.slice(0,2);s=Math.max(1,10-5*Math.max(q[0]-v,v-q[1],0)/tol)}M.push({g,n,v,s,q,tip})};
+ for(const[n,i,j]of PAIRS){
+  if(n!='скулы')add('Ширины',n+', % ширины лица',d(i,j)/W*100);
+  add('Симметрия',n+': асимметрия, %',(Math.abs((P[i][0]+P[j][0])/2-mid)+dy(i,j))/W*100,[0,1.8],2,SYM);
+ }
+ for(const[n,i,j]of HEIGHTS)add('Высоты',n+', % длины лица',dy(i,j)/L*100);
+ const eye=(d(33,133)+d(362,263))/2,eh=(d(159,145)+d(386,374))/2,H='Гармония',A='Угловатость',D='Диморфизм';
+ add(D,'fWHR',W/dy(105,0),[1.8,2.1,1.7,2],.25,HAIR);
+ add(H,'Длина/ширина лица',L/W,[1.25,1.45],.15,HAIR);
+ add(H,'Средняя/нижняя треть',dy(9,2)/dy(2,152),[.9,1.1],.18,HAIR);
+ add(H,'Межглазье/ширина глаза',d(133,362)/eye,[1,1.3],.2,HAIR);
+ add(H,'Зрачки/ширина лица',d(468,473)/W,[.43,.48],.035,HAIR);
+ add(H,'Нос/межглазье',d(129,358)/d(133,362),[.9,1.15],.22,HAIR);
+ add(H,'Рот/нос',d(61,291)/d(129,358),[1.35,1.65],.25,HAIR);
+ add(H,'Нижняя/верхняя губа',dy(14,17)/dy(0,13),[1.2,2],.6,'Бальзам для губ с SPF.');
+ add(H,'Подбородок/фильтрум',dy(17,152)/dy(2,0),[1.9,2.6],.6,FRAME);
+ add(D,'Вытянутость глаз',eye/eh,[2.8,3.7,2.5,3.4],.8,EYES);
+ add(D,'Бровь–глаз/высота глаза',(d(105,159)+d(334,386))/2/eh,[1.3,2.4,1.8,3],.8,EYES);
+ add(A,'Челюсть/скулы',d(172,397)/W,[.78,.88,.73,.82],.07,FRAME);
+ add(A,'Подбородок/рот',d(149,378)/d(61,291),[.9,1.25,.75,1.05],.25,FRAME);
+ for(const[n,i,j,k,l]of[['Рот/ширина лица',61,291,234,454],['Нос/рот',129,358,61,291],['Челюсть/виски',172,397,21,251],['Подбородок/челюсть',149,378,172,397],['Виски/скулы',21,251,234,454],['Нос/длина носа',129,358,168,2],['Рот/межзрачковое',61,291,468,473],['Нижняя треть/ширина',2,152,234,454]])add('Соотношения',n,d(i,j)/d(k,l));
+ const slope=(i,o)=>Math.atan2(P[i][1]-P[o][1],Math.abs(P[o][0]-P[i][0]))*180/Math.PI;
+ const angle=(i,j,k)=>{const u=[P[i][0]-P[j][0],P[i][1]-P[j][1]],v=[P[k][0]-P[j][0],P[k][1]-P[j][1]];return Math.acos(Math.max(-1,Math.min(1,(u[0]*v[0]+u[1]*v[1])/(Math.hypot(...u)*Math.hypot(...v)+1e-6))))*180/Math.PI};
+ for(const[side,ei,eo,bi,bo,z,g,mc]of[['справа',133,33,107,70,234,172,61],['слева',362,263,336,300,454,397,291]]){
+  add(D,`Кантальный наклон ${side}, °`,slope(ei,eo),[3,8,4,9],5,EYES);
+  add(D,`Наклон брови ${side}, °`,slope(bi,bo),[0,11,5,16],7,EYES);
+  add(A,`Угол челюсти анфас ${side}, °`,angle(z,g,152),[132,148,130,146],12,FRAME);
+  add('Углы',`Линия челюсти к горизонту ${side}, °`,Math.abs(slope(g,152)));
+  add('Углы',`Наклон уголка рта ${side}, °`,slope(13,mc));
+  add('Углы',`Наклон контура щеки ${side}, °`,Math.abs(slope(z,g)));
+ }
+ add('Углы','Угол подбородка, °',angle(149,152,378));
+ add('Углы','Угол крыльев носа, °',angle(129,168,358));
+ for(const[n,v,r,tol]of skin)add('Кожа',n,v,r,tol,SKIN);
+ const avg=a=>a.reduce((s,m)=>s+m.s,0)/a.length;
+ const W8={'Гармония':.35,'Угловатость':.2,'Диморфизм':.2,'Симметрия':.15,'Кожа':.1};
+ const groups=Object.keys(W8).map(p=>[p,avg(M.filter(m=>m.g==p&&m.s!=null))]);
+ const total=groups.reduce((s,[p,v])=>s+v*W8[p],0);
+ const psl=Math.min(8,Math.max(1,4+(total-7)*1.35));
+ const tier=psl<3?'ниже среднего':psl<4.5?'средний':psl<6?'выше среднего':'высокий';
+ const bar=(n,s,val,note='')=>`<div class="row">${n}<b>${val}</b>${s==null?'':`<div class="bar"><i style="width:${s*10}%"></i></div>`}<small>${note}</small></div>`;
+ const all=[...new Set(M.map(m=>m.g))].map(p=>{const a=M.filter(m=>m.g==p);return`<details><summary>${p} (${a.length})</summary>${a.map(m=>bar(m.n,m.s,m.v.toFixed(2),m.q?`ориентир ${m.q[0]}–${m.q[1]}`:'справочный замер')).join('')}</details>`}).join('');
+ const weak=[...M].filter(m=>m.s<8).sort((a,b)=>a.s-b.s);
+ const tips=[...new Set(weak.map(m=>m.tip))].slice(0,5);
+ $('out').innerHTML=`<h2>PSL из 8</h2><div id="score">${psl.toFixed(1)}</div>
+ <p>Уровень: ${tier}. Это грубая оценка пропорций по одному фото: свет и объектив сильно её меняют. Она не измеряет вашу ценность или привлекательность в жизни.</p>
+ ${groups.map(([n,v])=>bar(n,v,v.toFixed(1))).join('')}
+ <h2>Все замеры: ${M.length}</h2>${all}
+ <h2>Советы</h2>${(tips.length?tips:['Замеры близки к ориентирам. Поддерживайте сон, уход и стрижку.']).map(x=>`<div class="row">${x}</div>`).join('')}`;
+}
+</script>
+</body></html>
